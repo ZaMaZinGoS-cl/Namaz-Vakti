@@ -15,7 +15,7 @@ import java.util.Calendar;
 /** Bir sonraki bildirimi kurar. Her bildirim çaldığında sıradaki yeniden kurulur. */
 public final class AlarmScheduler {
 
-    public static final String CH_VAKIT = "vakit_girdi";
+    public static final String CH_VAKIT = "vakit_girdi_v2";
     public static final String CH_ONCE = "vakit_yaklasiyor";
 
     public static final String EX_INDEX = "index";
@@ -32,16 +32,20 @@ public final class AlarmScheduler {
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .build();
 
+        // Eski sürümdeki sesli kanal kaldırılır; ses artık uygulama tarafından (SoundService) çalınıyor
+        nm.deleteNotificationChannel("vakit_girdi");
+
         NotificationChannel vakit = new NotificationChannel(CH_VAKIT, "Vakit girdi", NotificationManager.IMPORTANCE_HIGH);
-        vakit.setDescription("Namaz vakti girdiğinde bildirim");
+        vakit.setDescription("Namaz vakti girdiğinde bildirim (ses uygulama içinden seçilir)");
         vakit.enableVibration(true);
         vakit.setVibrationPattern(new long[]{0, 400, 250, 400});
-        vakit.setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION), aa);
+        vakit.setSound(null, null);
         nm.createNotificationChannel(vakit);
 
         NotificationChannel once = new NotificationChannel(CH_ONCE, "Vakit yaklaşıyor", NotificationManager.IMPORTANCE_HIGH);
         once.setDescription("Vakitten birkaç dakika önce hatırlatma");
         once.enableVibration(true);
+        once.setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION), aa);
         nm.createNotificationChannel(once);
     }
 

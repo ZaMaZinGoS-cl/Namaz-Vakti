@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Namaz Vakti</string>
+    <string name="widget_desc">Sıradaki vakit, geri sayım ve günün vakitleri</string>
 </resources>

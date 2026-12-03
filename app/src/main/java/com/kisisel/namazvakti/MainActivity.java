@@ -14,6 +14,12 @@ import android.location.Geocoder;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
+import android.database.Cursor;
+import android.media.AudioAttributes;
+import android.media.MediaPlayer;
+import android.media.Ringtone;
+import android.media.RingtoneManager;
+import android.provider.OpenableColumns;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -30,6 +36,10 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.text.SimpleDateFormat;
 import java.util.Calendar;
 import java.util.Date;
@@ -40,6 +50,8 @@ public class MainActivity extends Activity {
 
     private static final int RC_LOC = 10;
     private static final int RC_NOTIF = 11;
+    private static final int RC_RINGTONE = 20;
+    private static final int RC_FILE = 21;
     private static final int[] REMINDER_OPTIONS = {0, 5, 10, 15, 20, 30, 45};
 
     private static final int GREEN = Color.parseColor("#0F5132");
@@ -50,7 +62,9 @@ public class MainActivity extends Activity {
     private final SimpleDateFormat hm = new SimpleDateFormat("HH:mm", tr);
     private final Handler handler = new Handler(Looper.getMainLooper());
 
-    private TextView placeTv, dateTv, nextNameTv, countdownTv, reminderTv, warnTv;
+    private TextView placeTv, dateTv, nextNameTv, countdownTv, reminderTv, warnTv, soundTv;
+    private Button testBtn;
+    private MediaPlayer testPlayer;
     private final TextView[] timeTvs = new TextView[6];
     private final LinearLayout[] rows = new LinearLayout[6];
     private long[] today, tomorrow;
@@ -86,6 +100,7 @@ public class MainActivity extends Activity {
         super.onPause();
         handler.removeCallbacks(ticker);
         stopLocationUpdates();
+        stopTest();
     }
 
     // ------------------------------------------------------------------ UI
@@ -170,6 +185,13 @@ public class MainActivity extends Activity {
         updateReminderText();
 
         button(settings, "Önceden hatırlatma süresini değiştir", v -> pickReminder());
+        soundTv = text(settings, "", 15, Color.parseColor("#33413A"), false);
+        soundTv.setGravity(Gravity.START);
+        ((LinearLayout.LayoutParams) soundTv.getLayoutParams()).topMargin = dp(18);
+        updateSoundText();
+        button(settings, "Vakit bildirim sesini seç", v -> pickSound());
+        testBtn = button(settings, "Sesi dene", v -> toggleTest());
+
         button(settings, "Konumu güncelle (GPS)", v -> {
             if (hasLocPermission()) requestLocation(true);
             else requestPermissions(new String[]{Manifest.permission.ACCESS_COARSE_LOCATION,
@@ -200,7 +222,7 @@ public class MainActivity extends Activity {
         return t;
     }
 
-    private void button(LinearLayout parent, String s, View.OnClickListener l) {
+    private Button button(LinearLayout parent, String s, View.OnClickListener l) {
         Button btn = new Button(this);
         btn.setText(s);
         btn.setAllCaps(false);
@@ -213,6 +235,7 @@ public class MainActivity extends Activity {
         lp.topMargin = dp(10);
         btn.setOnClickListener(l);
         parent.addView(btn, lp);
+        return btn;
     }
 
     private void styleRow(int i, boolean isNext) {
@@ -242,6 +265,7 @@ public class MainActivity extends Activity {
         else placeTv.setText(place);
         dateTv.setText(new SimpleDateFormat("d MMMM yyyy, EEEE", tr).format(now.getTime()));
         refreshCountdown();
+        VakitWidget.updateAll(this);
     }
 
     private void refreshCountdown() {
@@ -285,6 +309,145 @@ public class MainActivity extends Activity {
                     d.dismiss();
                 })
                 .show();
+    }
+
+    // ------------------------------------------------------------------ Ses
+
+    private void updateSoundText() {
+        soundTv.setText("Vakit girince çalacak ses: " + Prefs.soundLabel(this)
+                + "\n(Telefon sessiz/titreşimdeyse ses çalmaz.)");
+    }
+
+    private void pickSound() {
+        String[] items = {
+                "Telefonun varsayılan bildirim sesi",
+                "Telefon seslerinden seç…",
+                "Telefondan ses dosyası seç (ör. ezan mp3)…",
+                "Sessiz (sadece titreşim)"
+        };
+        new AlertDialog.Builder(this)
+                .setTitle("Vakit bildirim sesi")
+                .setItems(items, (d, which) -> {
+                    stopTest();
+                    if (which == 0) {
+                        Prefs.setSound(this, Prefs.SOUND_DEFAULT, "", "");
+                        updateSoundText();
+                    } else if (which == 1) {
+                        Intent i = new Intent(RingtoneManager.ACTION_RINGTONE_PICKER);
+                        i.putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_ALL);
+                        i.putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "Vakit sesi");
+                        i.putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false);
+                        i.putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true);
+                        if (Prefs.soundMode(this) == Prefs.SOUND_SYSTEM) {
+                            i.putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, Prefs.soundUri(this));
+                        }
+                        try { startActivityForResult(i, RC_RINGTONE); }
+                        catch (Exception e) { Toast.makeText(this, "Ses seçici açılamadı.", Toast.LENGTH_LONG).show(); }
+                    } else if (which == 2) {
+                        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                        i.addCategory(Intent.CATEGORY_OPENABLE);
+                        i.setType("audio/*");
+                        try { startActivityForResult(i, RC_FILE); }
+                        catch (Exception e) { Toast.makeText(this, "Dosya seçici açılamadı.", Toast.LENGTH_LONG).show(); }
+                    } else {
+                        Prefs.setSound(this, Prefs.SOUND_SILENT, "", "");
+                        updateSoundText();
+                    }
+                })
+                .show();
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    protected void onActivityResult(int rc, int result, Intent data) {
+        super.onActivityResult(rc, result, data);
+        if (result != RESULT_OK || data == null) return;
+        if (rc == RC_RINGTONE) {
+            Uri u = data.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI);
+            if (u == null) return;
+            String name = "Seçilen ses";
+            try {
+                Ringtone r = RingtoneManager.getRingtone(this, u);
+                if (r != null) name = r.getTitle(this);
+            } catch (Exception ignored) {}
+            Prefs.setSound(this, Prefs.SOUND_SYSTEM, u.toString(), name);
+            updateSoundText();
+        } else if (rc == RC_FILE) {
+            Uri u = data.getData();
+            if (u != null) importSoundFile(u);
+        }
+    }
+
+    private void importSoundFile(Uri src) {
+        Toast.makeText(this, "Ses dosyası alınıyor…", Toast.LENGTH_SHORT).show();
+        final Context app = getApplicationContext();
+        new Thread(() -> {
+            String name = "Ses dosyası";
+            try (Cursor c = getContentResolver().query(src, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                if (c != null && c.moveToFirst() && c.getString(0) != null) name = c.getString(0);
+            } catch (Exception ignored) {}
+
+            File tmp = new File(app.getFilesDir(), Prefs.CUSTOM_SOUND_FILE + ".tmp");
+            File dst = new File(app.getFilesDir(), Prefs.CUSTOM_SOUND_FILE);
+            boolean ok = false;
+            try (InputStream in = getContentResolver().openInputStream(src);
+                 OutputStream out = new FileOutputStream(tmp)) {
+                if (in != null) {
+                    byte[] buf = new byte[64 * 1024];
+                    long total = 0;
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        total += n;
+                        if (total > 30L * 1024 * 1024) throw new Exception("çok büyük");
+                        out.write(buf, 0, n);
+                    }
+                    ok = total > 0;
+                }
+            } catch (Exception e) {
+                ok = false;
+            }
+            final boolean success = ok && tmp.renameTo(dst);
+            if (!success) tmp.delete();
+            final String fname = name;
+            runOnUiThread(() -> {
+                if (success) {
+                    Prefs.setSound(app, Prefs.SOUND_FILE, "", fname);
+                    updateSoundText();
+                    Toast.makeText(this, "Ses ayarlandı: " + fname, Toast.LENGTH_SHORT).show();
+                } else {
+                    Toast.makeText(this, "Dosya alınamadı (en fazla 30 MB).", Toast.LENGTH_LONG).show();
+                }
+            });
+        }).start();
+    }
+
+    private void toggleTest() {
+        if (testPlayer != null) { stopTest(); return; }
+        Uri u = Prefs.soundUri(this);
+        if (u == null) { Toast.makeText(this, "Ses kapalı (sadece titreşim).", Toast.LENGTH_SHORT).show(); return; }
+        try {
+            testPlayer = new MediaPlayer();
+            testPlayer.setAudioAttributes(new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build());
+            testPlayer.setDataSource(this, u);
+            testPlayer.setOnCompletionListener(mp -> stopTest());
+            testPlayer.prepare();
+            testPlayer.start();
+            testBtn.setText("Durdur");
+        } catch (Exception e) {
+            stopTest();
+            Toast.makeText(this, "Ses çalınamadı.", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void stopTest() {
+        if (testPlayer != null) {
+            try { testPlayer.stop(); } catch (Exception ignored) {}
+            testPlayer.release();
+            testPlayer = null;
+        }
+        if (testBtn != null) testBtn.setText("Sesi dene");
     }
 
     // ------------------------------------------------------------------ İzinler
